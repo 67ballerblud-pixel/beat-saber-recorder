@@ -55,13 +55,16 @@ void RgbaToNv12(const uint8_t* src, int w, int h, uint8_t* dst, int stride, int 
 }  // namespace
 
 struct Recorder::Impl {
-    AMediaCodec* codec = nullptr;
+    AMediaCodec* codec = nullptr;   // video
+    AMediaCodec* acodec = nullptr;  // audio (AAC), may be absent
     AMediaMuxer* muxer = nullptr;
     int fd = -1;
-    ssize_t track = -1;
+    ssize_t track = -1, atrack = -1;
     bool muxerStarted = false;
     bool finished = false;
     int w = 0, h = 0, stride = 0, sliceH = 0;
+    int sampleRate = 48000;
+    std::chrono::steady_clock::time_point created;
 
     std::mutex m;
     std::condition_variable cv;
@@ -69,6 +72,22 @@ struct Recorder::Impl {
     std::vector<std::vector<uint8_t>> pool;
     bool stopping = false;
     std::thread worker;
+
+    // audio: stereo int16 PCM waiting to be encoded
+    std::mutex am;
+    std::deque<int16_t> apcm;
+    std::atomic<bool> audioActive{false};
+    int64_t audioFramesFed = 0;  // worker thread only
+    std::atomic<int> audioDropped{0};
+    std::atomic<int64_t> audioIn{0}, audioWritten{0};
+
+    // samples that came out before the muxer could start (it waits for both tracks)
+    struct Pending {
+        bool video;
+        std::vector<uint8_t> data;
+        AMediaCodecBufferInfo info;
+    };
+    std::vector<Pending> pending;
 
     std::atomic<int> pushed{0}, dropped{0}, encoded{0}, written{0};
     bool warnedSize = false;
@@ -97,34 +116,100 @@ struct Recorder::Impl {
         encoded++;
     }
 
-    // Returns true once the end-of-stream marker came out of the encoder.
-    bool Drain(int64_t timeoutUs) {
+    // Moves queued PCM into the AAC encoder's input buffers.
+    void FeedAudio() {
+        if (!acodec) return;
+        for (;;) {
+            size_t avail;
+            { std::lock_guard<std::mutex> lk(am); avail = apcm.size(); }
+            if (avail < 2) return;
+            ssize_t idx = AMediaCodec_dequeueInputBuffer(acodec, 0);
+            if (idx < 0) return;
+            size_t cap = 0;
+            uint8_t* buf = AMediaCodec_getInputBuffer(acodec, (size_t)idx, &cap);
+            if (!buf) { AMediaCodec_queueInputBuffer(acodec, (size_t)idx, 0, 0, 0, 0); return; }
+            size_t samples = std::min(avail, cap / 2);
+            samples &= ~(size_t)1;  // whole stereo frames
+            if (samples == 0) { AMediaCodec_queueInputBuffer(acodec, (size_t)idx, 0, 0, 0, 0); return; }
+            int16_t* out = reinterpret_cast<int16_t*>(buf);
+            {
+                std::lock_guard<std::mutex> lk(am);
+                for (size_t i = 0; i < samples; i++) { out[i] = apcm.front(); apcm.pop_front(); }
+            }
+            int64_t pts = audioFramesFed * 1000000LL / sampleRate;
+            AMediaCodec_queueInputBuffer(acodec, (size_t)idx, 0, samples * 2, pts, 0);
+            audioFramesFed += (int64_t)(samples / 2);
+        }
+    }
+
+    void TryStartMuxer() {
+        if (muxerStarted || track < 0) return;
+        if (acodec && atrack < 0) return;  // still waiting for the audio track
+        if (AMediaMuxer_start(muxer) != AMEDIA_OK) { Logger.error("muxer failed to start"); return; }
+        muxerStarted = true;
+        for (auto& p : pending) {
+            AMediaMuxer_writeSampleData(muxer, (size_t)(p.video ? track : atrack), p.data.data(), &p.info);
+            if (p.video) written++; else audioWritten++;
+        }
+        pending.clear();
+    }
+
+    // Returns true once the end-of-stream marker came out of that encoder.
+    bool DrainOne(AMediaCodec* c, bool video, int64_t timeoutUs) {
         AMediaCodecBufferInfo info;
         for (;;) {
-            ssize_t idx = AMediaCodec_dequeueOutputBuffer(codec, &info, timeoutUs);
+            ssize_t idx = AMediaCodec_dequeueOutputBuffer(c, &info, timeoutUs);
             if (idx == AMEDIACODEC_INFO_TRY_AGAIN_LATER) return false;
             if (idx == AMEDIACODEC_INFO_OUTPUT_FORMAT_CHANGED) {
-                AMediaFormat* of = AMediaCodec_getOutputFormat(codec);
-                track = AMediaMuxer_addTrack(muxer, of);
+                AMediaFormat* of = AMediaCodec_getOutputFormat(c);
+                ssize_t t = AMediaMuxer_addTrack(muxer, of);
                 AMediaFormat_delete(of);
-                if (track >= 0 && AMediaMuxer_start(muxer) == AMEDIA_OK) muxerStarted = true;
-                else Logger.error("muxer failed to start");
+                if (t < 0) Logger.error("could not add {} track to the muxer", video ? "video" : "audio");
+                (video ? track : atrack) = t;
+                TryStartMuxer();
                 continue;
             }
             if (idx < 0) continue;  // output buffers changed etc.
             bool eos = (info.flags & AMEDIACODEC_BUFFER_FLAG_END_OF_STREAM) != 0;
             bool config = (info.flags & 2) != 0;
-            if (info.size > 0 && muxerStarted && !config) {
+            if (info.size > 0 && !config) {
                 size_t sz = 0;
-                uint8_t* out = AMediaCodec_getOutputBuffer(codec, (size_t)idx, &sz);
+                uint8_t* out = AMediaCodec_getOutputBuffer(c, (size_t)idx, &sz);
                 if (out) {
-                    AMediaMuxer_writeSampleData(muxer, (size_t)track, out, &info);
-                    written++;
+                    if (muxerStarted) {
+                        AMediaMuxer_writeSampleData(muxer, (size_t)(video ? track : atrack), out, &info);
+                        if (video) written++; else audioWritten++;
+                    } else if (pending.size() < 2000) {
+                        Pending p;
+                        p.video = video;
+                        p.info = info;
+                        p.info.offset = 0;
+                        p.data.assign(out + info.offset, out + info.offset + info.size);
+                        pending.push_back(std::move(p));
+                    }
                 }
             }
-            AMediaCodec_releaseOutputBuffer(codec, (size_t)idx, false);
+            AMediaCodec_releaseOutputBuffer(c, (size_t)idx, false);
             if (eos) return true;
         }
+    }
+
+    void DrainAll(int64_t timeoutUs) {
+        DrainOne(codec, true, timeoutUs);
+        if (acodec) DrainOne(acodec, false, 0);
+    }
+
+    // If audio never shows up, do not hold the video hostage: record without sound.
+    void GiveUpOnAudioIfSilent() {
+        if (!acodec || atrack >= 0 || muxerStarted) return;
+        auto waited = std::chrono::steady_clock::now() - created;
+        if (waited < std::chrono::milliseconds(2500)) return;
+        Logger.warn("no audio arrived from the game, recording video only");
+        audioActive = false;
+        AMediaCodec_stop(acodec);
+        AMediaCodec_delete(acodec);
+        acodec = nullptr;
+        TryStartMuxer();
     }
 
     void Run() {
@@ -147,16 +232,41 @@ struct Recorder::Impl {
                 std::lock_guard<std::mutex> lk(m);
                 if (pool.size() < 6) pool.push_back(std::move(f.rgba));
             }
-            Drain(0);
+            FeedAudio();
+            DrainAll(0);
+            GiveUpOnAudioIfSilent();
             if (finish) {
+                audioActive = false;  // no more audio is accepted
+                // flush the audio that is still waiting, then close both streams
+                if (acodec) {
+                    for (int i = 0; i < 400; i++) {
+                        FeedAudio();
+                        bool empty;
+                        { std::lock_guard<std::mutex> lk(am); empty = apcm.size() < 2; }
+                        if (empty) break;
+                        DrainAll(0);
+                        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+                    }
+                    ssize_t aidx = -1;
+                    for (int i = 0; i < 50 && aidx < 0; i++) {
+                        aidx = AMediaCodec_dequeueInputBuffer(acodec, 20000);
+                        if (aidx < 0) DrainAll(0);
+                    }
+                    if (aidx >= 0)
+                        AMediaCodec_queueInputBuffer(acodec, (size_t)aidx, 0, 0, audioFramesFed * 1000000LL / sampleRate,
+                                                     AMEDIACODEC_BUFFER_FLAG_END_OF_STREAM);
+                }
                 ssize_t idx = -1;
                 for (int i = 0; i < 50 && idx < 0; i++) {
                     idx = AMediaCodec_dequeueInputBuffer(codec, 20000);
-                    if (idx < 0) Drain(0);
+                    if (idx < 0) DrainAll(0);
                 }
                 if (idx >= 0) AMediaCodec_queueInputBuffer(codec, (size_t)idx, 0, 0, 0, AMEDIACODEC_BUFFER_FLAG_END_OF_STREAM);
-                for (int i = 0; i < 300; i++)  // up to ~3 s for the encoder to flush
-                    if (Drain(10000)) break;
+                bool vdone = false, adone = (acodec == nullptr);
+                for (int i = 0; i < 300 && !(vdone && adone); i++) {  // up to ~3 s for the encoders to flush
+                    if (!vdone) vdone = DrainOne(codec, true, 10000);
+                    if (!adone) adone = DrainOne(acodec, false, 10000);
+                }
                 return;
             }
         }
@@ -165,11 +275,13 @@ struct Recorder::Impl {
 
 Recorder::Recorder() : d(new Impl) {}
 
-std::shared_ptr<Recorder> Recorder::Create(const std::string& path, int w, int h, int fps) {
+std::shared_ptr<Recorder> Recorder::Create(const std::string& path, int w, int h, int fps, int sampleRate) {
     std::shared_ptr<Recorder> r(new Recorder());
     Impl& d = *r->d;
     d.w = w;
     d.h = h;
+    d.created = std::chrono::steady_clock::now();
+    d.sampleRate = sampleRate >= 8000 && sampleRate <= 96000 ? sampleRate : 48000;
 
     d.fd = open(path.c_str(), O_CREAT | O_RDWR | O_TRUNC, 0644);
     if (d.fd < 0) { Logger.error("cannot open {} for writing", path); return nullptr; }
@@ -208,6 +320,30 @@ std::shared_ptr<Recorder> Recorder::Create(const std::string& path, int w, int h
     }
     Logger.info("encoder ready: {}x{} @{}fps {} kbps, stride {} sliceHeight {}", w, h, fps, bitrate / 1000, d.stride, d.sliceH);
 
+    // AAC-LC stereo audio encoder. If anything fails the recording simply has no sound.
+    d.acodec = AMediaCodec_createEncoderByType("audio/mp4a-latm");
+    if (d.acodec) {
+        AMediaFormat* af = AMediaFormat_new();
+        AMediaFormat_setString(af, "mime", "audio/mp4a-latm");
+        AMediaFormat_setInt32(af, "sample-rate", d.sampleRate);
+        AMediaFormat_setInt32(af, "channel-count", 2);
+        AMediaFormat_setInt32(af, "bitrate", 160000);
+        AMediaFormat_setInt32(af, "aac-profile", 2);  // AAC-LC
+        AMediaFormat_setInt32(af, "max-input-size", 16384);
+        media_status_t ast = AMediaCodec_configure(d.acodec, af, nullptr, nullptr, AMEDIACODEC_CONFIGURE_FLAG_ENCODE);
+        AMediaFormat_delete(af);
+        if (ast != AMEDIA_OK || AMediaCodec_start(d.acodec) != AMEDIA_OK) {
+            Logger.warn("audio encoder could not start ({}), recording without sound", (int)ast);
+            AMediaCodec_delete(d.acodec);
+            d.acodec = nullptr;
+        } else {
+            d.audioActive = true;
+            Logger.info("audio encoder ready: {} Hz stereo AAC", d.sampleRate);
+        }
+    } else {
+        Logger.warn("no AAC encoder available, recording without sound");
+    }
+
     d.muxer = AMediaMuxer_new(d.fd, AMEDIAMUXER_OUTPUT_FORMAT_MPEG_4);
     if (!d.muxer) { Logger.error("cannot create mp4 muxer"); return nullptr; }
 
@@ -231,6 +367,23 @@ bool Recorder::PushFrame(const uint8_t* rgba, int64_t ptsUs) {
     return true;
 }
 
+// Audio thread. Keeps the critical section short and does no allocation beyond the deque's growth.
+void Recorder::PushAudio(const float* in, int frames, int channels) {
+    Impl& i = *d;
+    if (!i.audioActive || !in || frames <= 0 || channels < 1) return;
+    std::lock_guard<std::mutex> lk(i.am);
+    if (i.apcm.size() > (size_t)i.sampleRate * 2 * 4) { i.audioDropped++; return; }  // > 4 s behind
+    for (int f = 0; f < frames; f++) {
+        float l = in[(size_t)f * channels];
+        float r = channels > 1 ? in[(size_t)f * channels + 1] : l;
+        l = std::clamp(l, -1.0f, 1.0f);
+        r = std::clamp(r, -1.0f, 1.0f);
+        i.apcm.push_back((int16_t)(l * 32767.0f));
+        i.apcm.push_back((int16_t)(r * 32767.0f));
+    }
+    i.audioIn += frames;
+}
+
 void Recorder::Finish() {
     Impl& i = *d;
     if (i.finished) return;
@@ -246,14 +399,20 @@ void Recorder::Finish() {
         AMediaCodec_delete(i.codec);
         i.codec = nullptr;
     }
+    if (i.acodec) {
+        AMediaCodec_stop(i.acodec);
+        AMediaCodec_delete(i.acodec);
+        i.acodec = nullptr;
+    }
     if (i.muxer) {
         if (i.muxerStarted) AMediaMuxer_stop(i.muxer);
         AMediaMuxer_delete(i.muxer);
         i.muxer = nullptr;
     }
     if (i.fd >= 0) { close(i.fd); i.fd = -1; }
-    Logger.info("recording finished: {} frames pushed, {} encoded, {} written, {} dropped", i.pushed.load(), i.encoded.load(),
-                i.written.load(), i.dropped.load());
+    Logger.info("recording finished: {} frames pushed, {} encoded, {} written, {} dropped; audio {} frames in, {} packets written, {} dropped",
+                i.pushed.load(), i.encoded.load(), i.written.load(), i.dropped.load(), (long long)i.audioIn.load(),
+                (long long)i.audioWritten.load(), i.audioDropped.load());
 }
 
 Recorder::~Recorder() {

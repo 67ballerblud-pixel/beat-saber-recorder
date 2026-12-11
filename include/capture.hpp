@@ -11,4 +11,6 @@ void Tick(bool paused);
 // Stops the recording; the mp4 is finalized on a background thread.
 void End();
 bool Active();
+// Audio thread entry point: interleaved float samples of the final mix. Cheap and thread-safe.
+void AudioIn(const float* interleaved, int frames, int channels);
 }  // namespace Capture

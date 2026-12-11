@@ -1,14 +1,18 @@
 #include "capture.hpp"
 #include "config.hpp"
 #include "logging.hpp"
+#include "audiotap.hpp"
 #include "recorder.hpp"
 
 #include "beatsaber-hook/shared/utils/typedefs-wrappers.hpp"
+#include "UnityEngine/AudioListener.hpp"
+#include "UnityEngine/AudioSettings.hpp"
 #include "UnityEngine/Camera.hpp"
 #include "UnityEngine/GameObject.hpp"
 #include "UnityEngine/Object.hpp"
 #include "UnityEngine/Quaternion.hpp"
 #include "UnityEngine/Rect.hpp"
+#include "UnityEngine/Resources.hpp"
 #include "UnityEngine/RenderTexture.hpp"
 #include "UnityEngine/RenderTextureFormat.hpp"
 #include "UnityEngine/StereoTargetEyeMask.hpp"
@@ -24,6 +28,7 @@
 #include <ctime>
 #include <filesystem>
 #include <memory>
+#include <mutex>
 #include <exception>
 #include <thread>
 
@@ -34,6 +39,17 @@ int g_setupTries = 0;
 std::string g_label;
 
 std::shared_ptr<Recorder> g_rec;
+SafePtrUnity<POVRec::AudioTap> g_tap;
+
+// The audio thread reads g_sink; the main thread changes it. The mutex keeps a recorder alive
+// for as long as an audio callback is inside PushAudio. nullptr = audio is not being recorded
+// (not armed yet, paused, or finished).
+std::mutex g_sinkM;
+Recorder* g_sink = nullptr;
+void SetSink(Recorder* r) {
+    std::lock_guard<std::mutex> lk(g_sinkM);
+    g_sink = r;
+}
 SafePtrUnity<UnityEngine::GameObject> g_go;
 SafePtrUnity<UnityEngine::Camera> g_cam;
 SafePtrUnity<UnityEngine::RenderTexture> g_rt;
@@ -71,6 +87,9 @@ std::string MakePath() {
 }
 
 void Teardown() {
+    SetSink(nullptr);
+    if (g_tap) UnityEngine::Object::Destroy(g_tap.ptr());
+    g_tap.clear();
     if (g_go) UnityEngine::Object::Destroy(g_go.ptr());
     if (g_cam) g_cam->set_targetTexture(nullptr);
     if (g_rt) {
@@ -82,6 +101,23 @@ void Teardown() {
     g_cam.clear();
     g_rt.clear();
     g_tex.clear();
+}
+
+// Puts the audio tap next to the active AudioListener so we can hear the final mix.
+void AttachTap() {
+    auto listeners = UnityEngine::Resources::FindObjectsOfTypeAll<UnityEngine::AudioListener*>();
+    UnityEngine::AudioListener* pick = nullptr;
+    for (auto l : listeners) {
+        if (l && l->get_isActiveAndEnabled()) { pick = l; break; }
+    }
+    if (!pick) {
+        Logger.warn("no active AudioListener found, the recording will have no sound");
+        return;
+    }
+    auto go = pick->get_gameObject();
+    auto tap = go->AddComponent<POVRec::AudioTap*>();
+    g_tap.emplace(tap);
+    Logger.info("audio tap attached to '{}'", static_cast<std::string>(go->get_name()));
 }
 
 // Returns true when finished (successfully or not); false to retry next frame.
@@ -103,7 +139,7 @@ bool TrySetup() {
     g_w = EvenAtLeast(g_h * 16.0 / 9.0);
 
     auto path = MakePath();
-    g_rec = Recorder::Create(path, g_w, g_h, (int)g_fps);
+    g_rec = Recorder::Create(path, g_w, g_h, (int)g_fps, UnityEngine::AudioSettings::get_outputSampleRate());
     if (!g_rec) {
         Logger.error("could not start encoder, not recording this level");
         g_active = false;
@@ -138,6 +174,8 @@ bool TrySetup() {
     // (SyncPose), instead of parenting, so a stale or swapped camera cannot strand the view.
     g_poseLog = 0.0;
 
+    AttachTap();
+    SetSink(g_rec.get());
     g_pending = false;
     g_elapsed = 0.0;
     g_lastCap = -1e9;
@@ -196,6 +234,11 @@ void CaptureFrame() {
 namespace Capture {
 bool Active() { return g_active; }
 
+void AudioIn(const float* interleaved, int frames, int channels) {
+    std::lock_guard<std::mutex> lk(g_sinkM);
+    if (g_sink) g_sink->PushAudio(interleaved, frames, channels);
+}
+
 void Begin(const std::string& label) {
     if (g_active) End();
     g_label = label;
@@ -228,6 +271,8 @@ static void TickImpl(bool paused) {
 
     if (g_pending && !TrySetup()) return;
     if (!g_active || g_pending) return;
+    // Paused time is cut from the video, so cut it from the audio too.
+    SetSink(paused ? nullptr : g_rec.get());
     if (paused) return;
 
     g_elapsed += dt;
@@ -240,6 +285,7 @@ void End() {
     if (!g_active && !g_rec) return;
     g_active = false;
     g_pending = false;
+    SetSink(nullptr);
     Teardown();
     if (g_rec) {
         auto rec = std::move(g_rec);

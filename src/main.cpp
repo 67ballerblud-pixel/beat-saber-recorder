@@ -15,6 +15,7 @@
 #include "UnityEngine/Transform.hpp"
 #include "bsml/shared/BSML.hpp"
 #include "bsml/shared/BSML-Lite.hpp"
+#include "custom-types/shared/register.hpp"
 #include "capture.hpp"
 #include "config.hpp"
 #include "logging.hpp"
@@ -133,6 +134,7 @@ MOD_EXTERN_FUNC void setup(CModInfo* info) noexcept {
 
 MOD_EXTERN_FUNC void late_load() noexcept {
     il2cpp_functions::Init();
+    custom_types::Register::AutoRegister();
     LoadConfig();
     INSTALL_HOOK(Logger, MainMenu_DidActivate);
     INSTALL_HOOK(Logger, DetailView_RefreshContent);

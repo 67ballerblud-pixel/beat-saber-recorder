@@ -9,11 +9,15 @@
 class Recorder {
 public:
     // w and h must be even. Returns nullptr (and logs why) if the encoder could not be set up.
-    static std::shared_ptr<Recorder> Create(const std::string& path, int w, int h, int fps);
+    static std::shared_ptr<Recorder> Create(const std::string& path, int w, int h, int fps, int sampleRate);
     ~Recorder();
 
     // Copies the frame. Returns false if it was dropped because the encoder is behind.
     bool PushFrame(const uint8_t* rgba, int64_t ptsUs);
+
+    // Audio: interleaved float samples from the audio thread (any channel count, converted to
+    // stereo). Thread-safe, cheap. Silently ignored if the audio encoder is not running.
+    void PushAudio(const float* interleaved, int frames, int channels);
 
     // Flushes the encoder and finalizes the mp4. Blocking; call from a background thread.
     void Finish();
