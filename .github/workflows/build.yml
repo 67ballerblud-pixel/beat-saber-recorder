@@ -33,6 +33,20 @@ jobs:
         run: |
           qpm --version
           qpm restore
+      - name: Inspect libraries (diagnostic)
+        continue-on-error: true
+        run: |
+          NM="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-nm"
+          ls -la extern/libs || true
+          for f in extern/libs/*.so; do
+            echo "=== $f"
+            "$NM" -D --defined-only "$f" 2>/dev/null | grep -i -E "HookFunction|flamingo|Install" | head -n 10 || true
+          done
+          echo "=== qpm.shared.json deps"
+          cat qpm.shared.json 2>/dev/null | head -n 80 || true
+          echo "=== hooking.hpp around line 616"
+          sed -n 600,625p extern/includes/beatsaber-hook/shared/utils/hooking.hpp || true
+          grep -rn "A64HookFunction" extern/includes/beatsaber-hook/shared | head -n 10 || true
       - name: Compile
         run: |
           cmake -G Ninja -B build \
