@@ -6,6 +6,10 @@
 #include "GlobalNamespace/MainMenuViewController.hpp"
 #include "logging.hpp"
 
+#ifndef MOD_EXTERN_FUNC
+#define MOD_EXTERN_FUNC extern "C" __attribute__((visibility("default")))
+#endif
+
 static modloader::ModInfo modInfo{MOD_ID, VERSION, 0};
 
 MAKE_HOOK_MATCH(MainMenu_DidActivate, &GlobalNamespace::MainMenuViewController::DidActivate, void,
