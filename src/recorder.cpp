@@ -78,7 +78,11 @@ struct Recorder::Impl {
         if (idx < 0) { dropped++; return; }
         size_t cap = 0;
         uint8_t* buf = AMediaCodec_getInputBuffer(codec, (size_t)idx, &cap);
-        size_t need = (size_t)stride * sliceH * 3 / 2;
+        // NV12 layout: Y plane is stride*sliceH bytes, then the UV plane. Some encoders (the Quest's
+        // Qualcomm one) size the buffer for only h/2 UV rows, not sliceH/2, so only require what we write.
+        size_t uvOffset = (size_t)stride * sliceH;
+        size_t need = uvOffset + (size_t)(h / 2 - 1) * stride + (size_t)w;  // last byte we touch
+        size_t sendSize = std::min(cap, uvOffset * 3 / 2);
         if (!buf || cap < need) {
             if (!warnedSize) {
                 Logger.error("encoder input buffer too small: have {}, need {} (stride {} slice {})", cap, need, stride, sliceH);
@@ -89,7 +93,7 @@ struct Recorder::Impl {
             return;
         }
         RgbaToNv12(f.rgba.data(), w, h, buf, stride, sliceH);
-        AMediaCodec_queueInputBuffer(codec, (size_t)idx, 0, need, f.ptsUs, 0);
+        AMediaCodec_queueInputBuffer(codec, (size_t)idx, 0, sendSize, f.ptsUs, 0);
         encoded++;
     }
 
