@@ -1,14 +1,21 @@
-// POV Recorder - stage 2: mod loads, hooks work, and there is a settings menu
-// (Settings > Mod Settings > POV Recorder). Recording itself comes next.
+// POV Recorder
+//   - Settings > Mod Settings > POV Recorder: auto-record, camera mode, FOV, fps, height
+//   - Song select > Gameplay Setup > "POV Recorder" tab: per-song on/off toggle
+//   - Recording starts as the level loads and is saved to /sdcard/Oculus/VideoShots
 #include "scotland2/shared/modloader.h"
 #include "beatsaber-hook/shared/utils/hooking.hpp"
 #include "beatsaber-hook/shared/utils/il2cpp-functions.hpp"
+#include "beatsaber-hook/shared/utils/typedefs-wrappers.hpp"
+#include "GlobalNamespace/AudioTimeSyncController.hpp"
+#include "GlobalNamespace/BeatmapLevel.hpp"
 #include "GlobalNamespace/MainMenuViewController.hpp"
+#include "GlobalNamespace/StandardLevelDetailView.hpp"
 #include "HMUI/ViewController.hpp"
 #include "UnityEngine/GameObject.hpp"
 #include "UnityEngine/Transform.hpp"
 #include "bsml/shared/BSML.hpp"
 #include "bsml/shared/BSML-Lite.hpp"
+#include "capture.hpp"
 #include "config.hpp"
 #include "logging.hpp"
 
@@ -18,6 +25,21 @@
 
 static modloader::ModInfo modInfo{MOD_ID, VERSION, 0};
 
+// ---- currently highlighted level (for the per-song toggle) ----
+static std::string g_levelId;
+static std::string g_songName;
+static SafePtrUnity<BSML::ToggleSetting> g_songToggle;
+static bool g_updatingUI = false;
+
+static bool SongEnabled() { return !g_levelId.empty() && !Cfg().skipLevels.count(g_levelId); }
+
+static void RefreshSongToggle() {
+    if (!g_songToggle) return;
+    g_updatingUI = true;
+    g_songToggle->set_Value(SongEnabled());
+    g_updatingUI = false;
+}
+
 MAKE_HOOK_MATCH(MainMenu_DidActivate, &GlobalNamespace::MainMenuViewController::DidActivate, void,
                 GlobalNamespace::MainMenuViewController* self, bool firstActivation, bool addedToHierarchy,
                 bool screenSystemEnabling) {
@@ -25,6 +47,42 @@ MAKE_HOOK_MATCH(MainMenu_DidActivate, &GlobalNamespace::MainMenuViewController::
     if (firstActivation) Logger.info("POV Recorder: main menu reached, hooks work");
 }
 
+MAKE_HOOK_MATCH(DetailView_RefreshContent, &GlobalNamespace::StandardLevelDetailView::RefreshContent, void,
+                GlobalNamespace::StandardLevelDetailView* self) {
+    DetailView_RefreshContent(self);
+    auto level = self->_beatmapLevel;
+    if (level) {
+        g_levelId = static_cast<std::string>(level->levelID);
+        g_songName = static_cast<std::string>(level->songName);
+        RefreshSongToggle();
+    }
+}
+
+// The level scene is loading: arm the recording now so it is running before the first note.
+MAKE_HOOK_MATCH(AudioSync_Start, &GlobalNamespace::AudioTimeSyncController::Start, void,
+                GlobalNamespace::AudioTimeSyncController* self) {
+    AudioSync_Start(self);
+    if (Cfg().autoRecord && !Cfg().skipLevels.count(g_levelId)) {
+        Capture::Begin(g_songName);
+    }
+}
+
+MAKE_HOOK_MATCH(AudioSync_Update, &GlobalNamespace::AudioTimeSyncController::Update, void,
+                GlobalNamespace::AudioTimeSyncController* self) {
+    AudioSync_Update(self);
+    if (Capture::Active()) {
+        bool paused = static_cast<int32_t>(self->get_state()) == 1;  // State::Paused
+        Capture::Tick(paused);
+    }
+}
+
+MAKE_HOOK_MATCH(AudioSync_OnDestroy, &GlobalNamespace::AudioTimeSyncController::OnDestroy, void,
+                GlobalNamespace::AudioTimeSyncController* self) {
+    Capture::End();
+    AudioSync_OnDestroy(self);
+}
+
+// ---- settings menu ----
 static void SettingsDidActivate(HMUI::ViewController* self, bool firstActivation, bool addedToHierarchy,
                                 bool screenSystemDisabling) {
     if (!firstActivation) return;
@@ -51,6 +109,22 @@ static void SettingsDidActivate(HMUI::ViewController* self, bool firstActivation
     });
 }
 
+// ---- per-song toggle (Gameplay Setup tab on the song select screen) ----
+static void SongTabDidActivate(UnityEngine::GameObject* self, bool firstActivation) {
+    if (firstActivation) {
+        auto t = BSML::Lite::CreateVerticalLayoutGroup(self->get_transform())->get_transform();
+        auto toggle = BSML::Lite::CreateToggle(t, "Record this song", SongEnabled(), [](bool v) {
+            if (g_updatingUI || g_levelId.empty()) return;
+            if (v) Cfg().skipLevels.erase(g_levelId);
+            else Cfg().skipLevels.insert(g_levelId);
+            SaveConfig();
+        });
+        g_songToggle.emplace(toggle);
+        BSML::Lite::CreateText(t, "Only applies while auto-record is on in Mod Settings.", 3.0f);
+    }
+    RefreshSongToggle();
+}
+
 MOD_EXTERN_FUNC void setup(CModInfo* info) noexcept {
     *info = modInfo.to_c();
     Paper::Logger::RegisterFileContextId(MOD_ID);
@@ -61,6 +135,11 @@ MOD_EXTERN_FUNC void late_load() noexcept {
     il2cpp_functions::Init();
     LoadConfig();
     INSTALL_HOOK(Logger, MainMenu_DidActivate);
+    INSTALL_HOOK(Logger, DetailView_RefreshContent);
+    INSTALL_HOOK(Logger, AudioSync_Start);
+    INSTALL_HOOK(Logger, AudioSync_Update);
+    INSTALL_HOOK(Logger, AudioSync_OnDestroy);
     BSML::Register::RegisterSettingsMenu("POV Recorder", SettingsDidActivate, false);
+    BSML::Register::RegisterGameplaySetupTab("POV Recorder", SongTabDidActivate, BSML::MenuType::Solo);
     Logger.info("POV Recorder loaded");
 }

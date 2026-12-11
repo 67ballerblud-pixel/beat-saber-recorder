@@ -27,6 +27,7 @@ void LoadConfig() {
             else if (k == "fov") Cfg().fov = std::stof(v);
             else if (k == "fps") Cfg().fps = std::stof(v);
             else if (k == "height") Cfg().height = std::stof(v);
+            else if (k == "skip" && !v.empty()) Cfg().skipLevels.insert(v);
         } catch (...) {}
     }
 }
@@ -41,4 +42,5 @@ void SaveConfig() {
         << "fov=" << Cfg().fov << "\n"
         << "fps=" << Cfg().fps << "\n"
         << "height=" << Cfg().height << "\n";
+    for (auto& id : Cfg().skipLevels) out << "skip=" << id << "\n";
 }
