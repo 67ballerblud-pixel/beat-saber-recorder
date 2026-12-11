@@ -23,6 +23,7 @@
 #include <ctime>
 #include <filesystem>
 #include <memory>
+#include <exception>
 #include <thread>
 
 namespace {
@@ -148,10 +149,13 @@ void CaptureFrame() {
         return;
     }
     g_cam->Render();
+    // RenderTexture.active is normally null (the screen), so never call .ptr() on it unchecked:
+    // that throws a NullException, which aborted the whole game.
     auto prev = UnityEngine::RenderTexture::get_active();
     UnityEngine::RenderTexture::set_active(g_rt.ptr());
     g_tex->ReadPixels(UnityEngine::Rect(0.0f, 0.0f, (float)g_w, (float)g_h), 0, 0, false);
-    UnityEngine::RenderTexture::set_active(prev.ptr());
+    if (prev) UnityEngine::RenderTexture::set_active(prev.ptr());
+    else UnityEngine::RenderTexture::set_active(nullptr);
 
     void* px = static_cast<void*>(g_tex->GetWritableImageData(0).m_value);
     if (!px) return;
@@ -170,7 +174,22 @@ void Begin(const std::string& label) {
     g_setupTries = 0;
 }
 
+static void TickImpl(bool paused);
+
+// Any exception thrown here would terminate the game, so stop the recording instead.
 void Tick(bool paused) {
+    try {
+        TickImpl(paused);
+    } catch (const std::exception& e) {
+        Logger.error("recording stopped after an error: {}", e.what());
+        End();
+    } catch (...) {
+        Logger.error("recording stopped after an unknown error");
+        End();
+    }
+}
+
+static void TickImpl(bool paused) {
     if (!g_active) return;
     float now = UnityEngine::Time::get_realtimeSinceStartup();
     float dt = g_last < 0.0f ? 0.0f : now - g_last;
