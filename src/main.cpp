@@ -4,6 +4,7 @@
 #include "beatsaber-hook/shared/utils/hooking.hpp"
 #include "beatsaber-hook/shared/utils/il2cpp-functions.hpp"
 #include "GlobalNamespace/MainMenuViewController.hpp"
+#include "HMUI/ViewController.hpp"
 #include "UnityEngine/GameObject.hpp"
 #include "UnityEngine/Transform.hpp"
 #include "bsml/shared/BSML.hpp"
@@ -24,9 +25,10 @@ MAKE_HOOK_MATCH(MainMenu_DidActivate, &GlobalNamespace::MainMenuViewController::
     if (firstActivation) Logger.info("POV Recorder: main menu reached, hooks work");
 }
 
-static void SettingsDidActivate(UnityEngine::GameObject* self, bool firstActivation) {
+static void SettingsDidActivate(HMUI::ViewController* self, bool firstActivation, bool addedToHierarchy,
+                                bool screenSystemDisabling) {
     if (!firstActivation) return;
-    auto t = self->get_transform();
+    auto t = BSML::Lite::CreateVerticalLayoutGroup(self->get_transform())->get_transform();
     BSML::Lite::CreateToggle(t, "Auto-record when a level starts", Cfg().autoRecord, [](bool v) {
         Cfg().autoRecord = v;
         SaveConfig();
