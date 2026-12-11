@@ -1,0 +1,28 @@
+{
+  "version": "0.4.0",
+  "sharedDir": "shared",
+  "dependenciesDir": "extern",
+  "info": {
+    "name": "POV Recorder",
+    "id": "povrec",
+    "version": "0.1.0",
+    "url": null,
+    "additionalData": {
+      "overrideSoName": "libpovrec.so",
+      "cmake": true
+    }
+  },
+  "workspace": {
+    "scripts": {},
+    "ndk": "^27.0.0",
+    "qmodIncludeDirs": [],
+    "qmodIncludeFiles": [],
+    "qmodOutput": "./povrec.qmod"
+  },
+  "dependencies": [
+    { "id": "beatsaber-hook", "versionRange": "^6.4.0", "additionalData": {} },
+    { "id": "bs-cordl", "versionRange": "^4008.0.0", "additionalData": {} },
+    { "id": "scotland2", "versionRange": "^0.1.6", "additionalData": { "includeQmod": false, "private": true } },
+    { "id": "paper2_scotland2", "versionRange": "^4.6.0", "additionalData": {} }
+  ]
+}
