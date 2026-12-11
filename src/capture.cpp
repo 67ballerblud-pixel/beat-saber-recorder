@@ -7,6 +7,7 @@
 #include "UnityEngine/Camera.hpp"
 #include "UnityEngine/GameObject.hpp"
 #include "UnityEngine/Object.hpp"
+#include "UnityEngine/Quaternion.hpp"
 #include "UnityEngine/Rect.hpp"
 #include "UnityEngine/RenderTexture.hpp"
 #include "UnityEngine/RenderTextureFormat.hpp"
@@ -38,6 +39,7 @@ SafePtrUnity<UnityEngine::Camera> g_cam;
 SafePtrUnity<UnityEngine::RenderTexture> g_rt;
 SafePtrUnity<UnityEngine::Texture2D> g_tex;
 
+double g_poseLog = 0.0;  // g_elapsed of the last pose log line
 int g_w = 0, g_h = 0;
 float g_fps = 60.0f;
 float g_last = -1.0f;      // realtime of the previous Tick
@@ -131,9 +133,10 @@ bool TrySetup() {
     if (c.thirdPerson) {
         t->set_position(UnityEngine::Vector3{0.0f, 1.8f, -2.2f});
         t->LookAt(UnityEngine::Vector3{0.0f, 1.3f, 4.0f});
-    } else {
-        t->SetParent(mainCam->get_transform(), false);
     }
+    // First person: the pose is copied from the active main camera every captured frame
+    // (SyncPose), instead of parenting, so a stale or swapped camera cannot strand the view.
+    g_poseLog = 0.0;
 
     g_pending = false;
     g_elapsed = 0.0;
@@ -142,12 +145,39 @@ bool TrySetup() {
     return true;
 }
 
+// Puts the recording camera on the player's head (first person) and logs poses every ~2 s.
+void SyncPose() {
+    auto src = UnityEngine::Camera::get_main();
+    auto rt = g_go->get_transform();
+    if (!Cfg().thirdPerson && src) {
+        auto st = src->get_transform();
+        rt->set_position(st->get_position());
+        rt->set_rotation(st->get_rotation());
+    }
+    if (g_elapsed - g_poseLog >= 2.0) {
+        g_poseLog = g_elapsed;
+        auto rp = rt->get_position();
+        auto re = rt->get_eulerAngles();
+        if (src) {
+            auto st = src->get_transform();
+            auto sp = st->get_position();
+            auto se = st->get_eulerAngles();
+            Logger.info("pose: main cam '{}' pos({:.2f},{:.2f},{:.2f}) rot({:.0f},{:.0f},{:.0f}) | rec pos({:.2f},{:.2f},{:.2f}) rot({:.0f},{:.0f},{:.0f}) fov {:.0f}",
+                        static_cast<std::string>(src->get_name()), sp.x, sp.y, sp.z, se.x, se.y, se.z, rp.x, rp.y,
+                        rp.z, re.x, re.y, re.z, g_cam->get_fieldOfView());
+        } else {
+            Logger.info("pose: no main camera right now; rec pos({:.2f},{:.2f},{:.2f})", rp.x, rp.y, rp.z);
+        }
+    }
+}
+
 void CaptureFrame() {
     if (!g_cam || !g_rt || !g_tex || !g_rec) {
         // The scene went away underneath us.
         Capture::End();
         return;
     }
+    if (g_go) SyncPose();
     g_cam->Render();
     // RenderTexture.active is normally null (the screen), so never call .ptr() on it unchecked:
     // that throws a NullException, which aborted the whole game.
