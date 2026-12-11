@@ -1,9 +1,14 @@
-// POV Recorder - stage 1: proves the build, loading and hooking work on 1.40.8.
-// Recording, FOV, third person and the per-song toggle get added on top of this.
+// POV Recorder - stage 2: mod loads, hooks work, and there is a settings menu
+// (Settings > Mod Settings > POV Recorder). Recording itself comes next.
 #include "scotland2/shared/modloader.h"
 #include "beatsaber-hook/shared/utils/hooking.hpp"
 #include "beatsaber-hook/shared/utils/il2cpp-functions.hpp"
 #include "GlobalNamespace/MainMenuViewController.hpp"
+#include "UnityEngine/GameObject.hpp"
+#include "UnityEngine/Transform.hpp"
+#include "bsml/shared/BSML.hpp"
+#include "bsml/shared/BSML-Lite.hpp"
+#include "config.hpp"
 #include "logging.hpp"
 
 #ifndef MOD_EXTERN_FUNC
@@ -19,6 +24,31 @@ MAKE_HOOK_MATCH(MainMenu_DidActivate, &GlobalNamespace::MainMenuViewController::
     if (firstActivation) Logger.info("POV Recorder: main menu reached, hooks work");
 }
 
+static void SettingsDidActivate(UnityEngine::GameObject* self, bool firstActivation) {
+    if (!firstActivation) return;
+    auto t = self->get_transform();
+    BSML::Lite::CreateToggle(t, "Auto-record when a level starts", Cfg().autoRecord, [](bool v) {
+        Cfg().autoRecord = v;
+        SaveConfig();
+    });
+    BSML::Lite::CreateToggle(t, "Third-person camera (off = first person)", Cfg().thirdPerson, [](bool v) {
+        Cfg().thirdPerson = v;
+        SaveConfig();
+    });
+    BSML::Lite::CreateSliderSetting(t, "Field of view", 5.0f, Cfg().fov, 60.0f, 130.0f, [](float v) {
+        Cfg().fov = v;
+        SaveConfig();
+    });
+    BSML::Lite::CreateSliderSetting(t, "Frames per second", 30.0f, Cfg().fps, 30.0f, 90.0f, [](float v) {
+        Cfg().fps = v;
+        SaveConfig();
+    });
+    BSML::Lite::CreateSliderSetting(t, "Video height (px)", 360.0f, Cfg().height, 720.0f, 1440.0f, [](float v) {
+        Cfg().height = v;
+        SaveConfig();
+    });
+}
+
 MOD_EXTERN_FUNC void setup(CModInfo* info) noexcept {
     *info = modInfo.to_c();
     Paper::Logger::RegisterFileContextId(MOD_ID);
@@ -27,6 +57,8 @@ MOD_EXTERN_FUNC void setup(CModInfo* info) noexcept {
 
 MOD_EXTERN_FUNC void late_load() noexcept {
     il2cpp_functions::Init();
+    LoadConfig();
     INSTALL_HOOK(Logger, MainMenu_DidActivate);
+    BSML::Register::RegisterSettingsMenu("POV Recorder", SettingsDidActivate, false);
     Logger.info("POV Recorder loaded");
 }

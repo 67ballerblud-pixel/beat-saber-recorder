@@ -1,0 +1,44 @@
+#include "config.hpp"
+#include "logging.hpp"
+
+#include <filesystem>
+#include <fstream>
+#include <string>
+
+static const char* kDir = "/sdcard/ModData/com.beatgames.beatsaber/Configs";
+static const char* kFile = "/sdcard/ModData/com.beatgames.beatsaber/Configs/povrec.cfg";
+
+PovConfig& Cfg() {
+    static PovConfig c;
+    return c;
+}
+
+void LoadConfig() {
+    std::ifstream in(kFile);
+    if (!in) return;
+    std::string line;
+    while (std::getline(in, line)) {
+        auto eq = line.find('=');
+        if (eq == std::string::npos) continue;
+        std::string k = line.substr(0, eq), v = line.substr(eq + 1);
+        try {
+            if (k == "autoRecord") Cfg().autoRecord = v == "1";
+            else if (k == "thirdPerson") Cfg().thirdPerson = v == "1";
+            else if (k == "fov") Cfg().fov = std::stof(v);
+            else if (k == "fps") Cfg().fps = std::stof(v);
+            else if (k == "height") Cfg().height = std::stof(v);
+        } catch (...) {}
+    }
+}
+
+void SaveConfig() {
+    std::error_code ec;
+    std::filesystem::create_directories(kDir, ec);
+    std::ofstream out(kFile, std::ios::trunc);
+    if (!out) { Logger.warn("could not write config"); return; }
+    out << "autoRecord=" << (Cfg().autoRecord ? 1 : 0) << "\n"
+        << "thirdPerson=" << (Cfg().thirdPerson ? 1 : 0) << "\n"
+        << "fov=" << Cfg().fov << "\n"
+        << "fps=" << Cfg().fps << "\n"
+        << "height=" << Cfg().height << "\n";
+}
