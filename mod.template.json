@@ -8,7 +8,6 @@
   "packageId": "com.beatgames.beatsaber",
   "packageVersion": "1.40.8_7379",
   "description": "Records gameplay from a custom camera (adjustable FOV) to a video file.",
-  "coverImage": null,
   "dependencies": [],
   "modFiles": [],
   "lateModFiles": ["${binary}"],
