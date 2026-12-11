@@ -13,13 +13,21 @@ jobs:
         run: |
           echo "$ANDROID_NDK_LATEST_HOME" > ndkpath.txt
           cat ndkpath.txt
+      - name: Install QPM
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p qpmbin && cd qpmbin
+          gh release download --repo QuestPackageManager/QPM.CLI --pattern '*linux*'
+          ls -la
+          for z in *.zip; do [ -e "$z" ] && unzip -o "$z"; done
+          chmod +x qpm* 2>/dev/null || true
+          ls -la
+          echo "$PWD" >> "$GITHUB_PATH"
       - name: Restore QPM dependencies
-        uses: QuestPackageManager/qpm-action@v1
-        with:
-          workflow_token: ${{ secrets.GITHUB_TOKEN }}
-          restore: true
-          cache: true
-          publish: false
+        run: |
+          qpm --version
+          qpm restore
       - name: Compile
         run: |
           cmake -G Ninja -B build \
