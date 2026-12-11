@@ -4,6 +4,7 @@
 
 struct PovConfig {
     bool autoRecord = false;   // master switch: record automatically when a level starts
+    bool cloneCamera = true;   // render with a copy of the game's own camera (keeps lights, bloom, Chroma/Noodle visuals)
     bool thirdPerson = false;  // false = first person (head), true = third-person camera
     float fov = 90.0f;         // vertical field of view of the recording camera
     float fps = 60.0f;         // recording frame rate

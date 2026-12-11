@@ -92,6 +92,10 @@ static void SettingsDidActivate(HMUI::ViewController* self, bool firstActivation
         Cfg().autoRecord = v;
         SaveConfig();
     });
+    BSML::Lite::CreateToggle(t, "Match game visuals (copy game camera)", Cfg().cloneCamera, [](bool v) {
+        Cfg().cloneCamera = v;
+        SaveConfig();
+    });
     BSML::Lite::CreateToggle(t, "Third-person camera (off = first person)", Cfg().thirdPerson, [](bool v) {
         Cfg().thirdPerson = v;
         SaveConfig();

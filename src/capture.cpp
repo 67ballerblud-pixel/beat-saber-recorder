@@ -28,6 +28,7 @@
 #include <ctime>
 #include <filesystem>
 #include <memory>
+#include <type_traits>
 #include <mutex>
 #include <exception>
 #include <thread>
@@ -103,12 +104,22 @@ void Teardown() {
     g_tex.clear();
 }
 
+// Instantiate() may hand back a plain pointer or a wrapper depending on the cordl version.
+template <class T>
+auto RawPtr(T p) {
+    if constexpr (std::is_pointer_v<T>) return p;
+    else return p.ptr();
+}
+
 // Puts the audio tap next to the active AudioListener so we can hear the final mix.
 void AttachTap() {
     auto listeners = UnityEngine::Resources::FindObjectsOfTypeAll<UnityEngine::AudioListener*>();
     UnityEngine::AudioListener* pick = nullptr;
     for (auto l : listeners) {
-        if (l && l->get_isActiveAndEnabled()) { pick = l; break; }
+        if (l && l->get_isActiveAndEnabled() && (!g_go || l->get_gameObject()->GetInstanceID() != g_go->GetInstanceID())) {
+            pick = l;
+            break;
+        }
     }
     if (!pick) {
         Logger.warn("no active AudioListener found, the recording will have no sound");
@@ -150,14 +161,39 @@ bool TrySetup() {
 
     auto rt = UnityEngine::RenderTexture::New_ctor(g_w, g_h, 24, UnityEngine::RenderTextureFormat::ARGB32);
     auto tex = UnityEngine::Texture2D::New_ctor(g_w, g_h, UnityEngine::TextureFormat::RGBA32, false);
-    auto go = UnityEngine::GameObject::New_ctor("POVRecorderCamera");
-    auto cam = go->AddComponent<UnityEngine::Camera*>();
+    UnityEngine::GameObject* go = nullptr;
+    UnityEngine::Camera* cam = nullptr;
+    bool cloned = false;
+    if (c.cloneCamera) {
+        // A copy of the game's own camera object carries every script on it (bloom, light and
+        // post-processing), so lights, glow and Chroma/Noodle environments look like in the headset.
+        auto copy = UnityEngine::Object::Instantiate(mainCam->get_gameObject());
+        go = RawPtr(copy);
+        if (go) {
+            go->set_name("POVRecorderCamera");
+            go->set_tag("Untagged");  // must not be picked up as Camera.main
+            if (auto al = go->GetComponent<UnityEngine::AudioListener*>()) UnityEngine::Object::DestroyImmediate(al);
+            go->get_transform()->SetParent(nullptr, true);
+            cam = go->GetComponent<UnityEngine::Camera*>();
+            if (cam) cloned = true;
+            else {
+                Logger.warn("camera copy has no Camera component, using a plain camera instead");
+                UnityEngine::Object::Destroy(go);
+                go = nullptr;
+            }
+        }
+    }
+    if (!go) {
+        go = UnityEngine::GameObject::New_ctor("POVRecorderCamera");
+        cam = go->AddComponent<UnityEngine::Camera*>();
+        cam->CopyFrom(mainCam);
+    }
+    Logger.info("recorder camera: {}", cloned ? "copy of the game camera" : "plain camera");
     g_rt.emplace(rt);
     g_tex.emplace(tex);
     g_go.emplace(go);
     g_cam.emplace(cam);
 
-    cam->CopyFrom(mainCam);
     cam->set_stereoTargetEye(UnityEngine::StereoTargetEyeMask::None);
     cam->ResetProjectionMatrix();
     cam->set_fieldOfView(std::clamp(c.fov, 40.0f, 140.0f));

@@ -23,6 +23,7 @@ void LoadConfig() {
         std::string k = line.substr(0, eq), v = line.substr(eq + 1);
         try {
             if (k == "autoRecord") Cfg().autoRecord = v == "1";
+            else if (k == "cloneCamera") Cfg().cloneCamera = v == "1";
             else if (k == "thirdPerson") Cfg().thirdPerson = v == "1";
             else if (k == "fov") Cfg().fov = std::stof(v);
             else if (k == "fps") Cfg().fps = std::stof(v);
@@ -38,6 +39,7 @@ void SaveConfig() {
     std::ofstream out(kFile, std::ios::trunc);
     if (!out) { Logger.warn("could not write config"); return; }
     out << "autoRecord=" << (Cfg().autoRecord ? 1 : 0) << "\n"
+        << "cloneCamera=" << (Cfg().cloneCamera ? 1 : 0) << "\n"
         << "thirdPerson=" << (Cfg().thirdPerson ? 1 : 0) << "\n"
         << "fov=" << Cfg().fov << "\n"
         << "fps=" << Cfg().fps << "\n"
