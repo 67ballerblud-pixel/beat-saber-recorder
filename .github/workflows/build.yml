@@ -9,10 +9,15 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: seanmiddleditch/gha-setup-ninja@v5
-      - name: Point at the NDK
+      - name: Install NDK 27
         run: |
-          echo "$ANDROID_NDK_LATEST_HOME" > ndkpath.txt
-          cat ndkpath.txt
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;27.2.12479018"
+          NDK="$ANDROID_HOME/ndk/27.2.12479018"
+          ls "$NDK" | head
+          echo "$NDK" > ndkpath.txt
+          echo "ANDROID_NDK_HOME=$NDK" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_ROOT=$NDK" >> "$GITHUB_ENV"
       - name: Install QPM
         env:
           GH_TOKEN: ${{ github.token }}
@@ -31,7 +36,7 @@ jobs:
       - name: Compile
         run: |
           cmake -G Ninja -B build \
-            -DCMAKE_TOOLCHAIN_FILE="$ANDROID_NDK_LATEST_HOME/build/cmake/android.toolchain.cmake" \
+            -DCMAKE_TOOLCHAIN_FILE="$ANDROID_NDK_HOME/build/cmake/android.toolchain.cmake" \
             -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-24 -DCMAKE_BUILD_TYPE=RelWithDebInfo
           cmake --build build
           ls -la build
