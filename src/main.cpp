@@ -17,6 +17,8 @@
 #include "bsml/shared/BSML-Lite.hpp"
 #include "custom-types/shared/register.hpp"
 #include "capture.hpp"
+#include "stream.hpp"
+#include "TMPro/TextMeshProUGUI.hpp"
 #include "config.hpp"
 #include "logging.hpp"
 
@@ -63,9 +65,9 @@ MAKE_HOOK_MATCH(DetailView_RefreshContent, &GlobalNamespace::StandardLevelDetail
 MAKE_HOOK_MATCH(AudioSync_Start, &GlobalNamespace::AudioTimeSyncController::Start, void,
                 GlobalNamespace::AudioTimeSyncController* self) {
     AudioSync_Start(self);
-    if (Cfg().autoRecord && !Cfg().skipLevels.count(g_levelId)) {
-        Capture::Begin(g_songName);
-    }
+    bool record = Cfg().autoRecord && !Cfg().skipLevels.count(g_levelId);
+    bool live = Cfg().liveView && Stream::Running();
+    if (record || live) Capture::Begin(g_songName, record, live);
 }
 
 MAKE_HOOK_MATCH(AudioSync_Update, &GlobalNamespace::AudioTimeSyncController::Update, void,
@@ -84,12 +86,44 @@ MAKE_HOOK_MATCH(AudioSync_OnDestroy, &GlobalNamespace::AudioTimeSyncController::
 }
 
 // ---- settings menu ----
+static SafePtrUnity<TMPro::TextMeshProUGUI> g_urlText;
+
+static void RefreshUrlText() {
+    if (!g_urlText) return;
+    std::string msg;
+    if (!Cfg().liveView) msg = "Live view is off.";
+    else if (!Stream::Running()) msg = "Live view could not start (is the port already in use?).";
+    else if (Stream::Url().empty()) msg = "Live view is on, but no Wi-Fi address was found.";
+    else msg = "Open on your PC (same Wi-Fi): " + Stream::Url();
+    g_urlText->set_text(StringW(msg));
+}
+
 static void SettingsDidActivate(HMUI::ViewController* self, bool firstActivation, bool addedToHierarchy,
                                 bool screenSystemDisabling) {
-    if (!firstActivation) return;
+    if (!firstActivation) {
+        RefreshUrlText();  // the Wi-Fi address can change between visits
+        return;
+    }
     auto t = BSML::Lite::CreateVerticalLayoutGroup(self->get_transform())->get_transform();
     BSML::Lite::CreateToggle(t, "Auto-record when a level starts", Cfg().autoRecord, [](bool v) {
         Cfg().autoRecord = v;
+        SaveConfig();
+    });
+    BSML::Lite::CreateToggle(t, "Live view for Discord (browser)", Cfg().liveView, [](bool v) {
+        Cfg().liveView = v;
+        SaveConfig();
+        if (v) Stream::Start(Cfg().livePort);
+        else Stream::Stop();
+        RefreshUrlText();
+    });
+    g_urlText.emplace(BSML::Lite::CreateText(t, "", 3.0f));
+    RefreshUrlText();
+    BSML::Lite::CreateSliderSetting(t, "Live view FPS", 5.0f, Cfg().liveFps, 5.0f, 30.0f, [](float v) {
+        Cfg().liveFps = v;
+        SaveConfig();
+    });
+    BSML::Lite::CreateSliderSetting(t, "Live view height (px)", 60.0f, Cfg().liveHeight, 180.0f, 720.0f, [](float v) {
+        Cfg().liveHeight = v;
         SaveConfig();
     });
     BSML::Lite::CreateToggle(t, "Match game visuals (copy game camera)", Cfg().cloneCamera, [](bool v) {
@@ -147,5 +181,6 @@ MOD_EXTERN_FUNC void late_load() noexcept {
     INSTALL_HOOK(Logger, AudioSync_OnDestroy);
     BSML::Register::RegisterSettingsMenu("POV Recorder", SettingsDidActivate, false);
     BSML::Register::RegisterGameplaySetupTab("POV Recorder", SongTabDidActivate, BSML::MenuType::Solo);
+    if (Cfg().liveView) Stream::Start(Cfg().livePort);
     Logger.info("POV Recorder loaded");
 }

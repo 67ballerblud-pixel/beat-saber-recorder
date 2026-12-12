@@ -3,12 +3,15 @@
 #include "logging.hpp"
 #include "audiotap.hpp"
 #include "recorder.hpp"
+#include "stream.hpp"
 
 #include "beatsaber-hook/shared/utils/typedefs-wrappers.hpp"
 #include "UnityEngine/AudioListener.hpp"
 #include "UnityEngine/AudioSettings.hpp"
 #include "UnityEngine/Camera.hpp"
 #include "UnityEngine/GameObject.hpp"
+#include "UnityEngine/Graphics.hpp"
+#include "UnityEngine/ImageConversion.hpp"
 #include "UnityEngine/Object.hpp"
 #include "UnityEngine/Quaternion.hpp"
 #include "UnityEngine/Rect.hpp"
@@ -56,6 +59,13 @@ SafePtrUnity<UnityEngine::Camera> g_cam;
 SafePtrUnity<UnityEngine::RenderTexture> g_rt;
 SafePtrUnity<UnityEngine::Texture2D> g_tex;
 
+bool g_wantRec = true;   // write an mp4
+bool g_wantLive = false; // feed the browser live view
+bool g_liveDirect = false;  // live-only: the main render texture already has the live view size
+SafePtrUnity<UnityEngine::RenderTexture> g_srt;  // small render texture for the live view (when recording too)
+SafePtrUnity<UnityEngine::Texture2D> g_stex;
+int g_sw = 0, g_sh = 0;
+double g_lastLive = -1e9;
 double g_poseLog = 0.0;  // g_elapsed of the last pose log line
 int g_w = 0, g_h = 0;
 float g_fps = 60.0f;
@@ -98,6 +108,13 @@ void Teardown() {
         UnityEngine::Object::Destroy(g_rt.ptr());
     }
     if (g_tex) UnityEngine::Object::Destroy(g_tex.ptr());
+    if (g_srt) {
+        g_srt->Release();
+        UnityEngine::Object::Destroy(g_srt.ptr());
+    }
+    if (g_stex) UnityEngine::Object::Destroy(g_stex.ptr());
+    g_srt.clear();
+    g_stex.clear();
     g_go.clear();
     g_cam.clear();
     g_rt.clear();
@@ -145,22 +162,40 @@ bool TrySetup() {
     }
 
     const PovConfig& c = Cfg();
-    g_fps = std::clamp(c.fps, 30.0f, 90.0f);
-    g_h = EvenAtLeast(c.height);
-    g_w = EvenAtLeast(g_h * 16.0 / 9.0);
-
-    auto path = MakePath();
-    g_rec = Recorder::Create(path, g_w, g_h, (int)g_fps, UnityEngine::AudioSettings::get_outputSampleRate());
-    if (!g_rec) {
-        Logger.error("could not start encoder, not recording this level");
-        g_active = false;
-        g_pending = false;
-        return true;
+    g_sh = EvenAtLeast(std::clamp(c.liveHeight, 180.0f, 720.0f));
+    g_sw = EvenAtLeast(g_sh * 16.0 / 9.0);
+    g_liveDirect = false;
+    if (g_wantRec) {
+        g_fps = std::clamp(c.fps, 30.0f, 90.0f);
+        g_h = EvenAtLeast(c.height);
+        g_w = EvenAtLeast(g_h * 16.0 / 9.0);
+        auto path = MakePath();
+        g_rec = Recorder::Create(path, g_w, g_h, (int)g_fps, UnityEngine::AudioSettings::get_outputSampleRate());
+        if (g_rec) {
+            Logger.info("recording to {}", path);
+        } else if (!g_wantLive) {
+            Logger.error("could not start encoder, not recording this level");
+            g_active = false;
+            g_pending = false;
+            return true;
+        } else {
+            Logger.warn("could not start encoder, continuing with the live view only");
+        }
     }
-    Logger.info("recording to {}", path);
+    if (!g_rec) {
+        // Live view only: render straight at the (small) live view size.
+        g_fps = std::clamp(c.liveFps, 5.0f, 30.0f);
+        g_w = g_sw;
+        g_h = g_sh;
+        g_liveDirect = true;
+    }
 
     auto rt = UnityEngine::RenderTexture::New_ctor(g_w, g_h, 24, UnityEngine::RenderTextureFormat::ARGB32);
     auto tex = UnityEngine::Texture2D::New_ctor(g_w, g_h, UnityEngine::TextureFormat::RGBA32, false);
+    if (g_wantLive && !g_liveDirect) {
+        g_srt.emplace(UnityEngine::RenderTexture::New_ctor(g_sw, g_sh, 0, UnityEngine::RenderTextureFormat::ARGB32));
+        g_stex.emplace(UnityEngine::Texture2D::New_ctor(g_sw, g_sh, UnityEngine::TextureFormat::RGBA32, false));
+    }
     UnityEngine::GameObject* go = nullptr;
     UnityEngine::Camera* cam = nullptr;
     bool cloned = false;
@@ -210,7 +245,8 @@ bool TrySetup() {
     // (SyncPose), instead of parenting, so a stale or swapped camera cannot strand the view.
     g_poseLog = 0.0;
 
-    AttachTap();
+    g_lastLive = -1e9;
+    if (g_rec) AttachTap();
     SetSink(g_rec.get());
     g_pending = false;
     g_elapsed = 0.0;
@@ -245,25 +281,48 @@ void SyncPose() {
     }
 }
 
+// Copies a render texture into a CPU texture. RenderTexture.active is normally null (the screen),
+// so it must never be unwrapped unchecked: that throws a NullException, which aborts the game.
+void ReadBack(UnityEngine::RenderTexture* from, UnityEngine::Texture2D* to, int w, int h) {
+    auto prev = UnityEngine::RenderTexture::get_active();
+    UnityEngine::RenderTexture::set_active(from);
+    to->ReadPixels(UnityEngine::Rect(0.0f, 0.0f, (float)w, (float)h), 0, 0, false);
+    if (prev) UnityEngine::RenderTexture::set_active(prev.ptr());
+    else UnityEngine::RenderTexture::set_active(nullptr);
+}
+
 void CaptureFrame() {
-    if (!g_cam || !g_rt || !g_tex || !g_rec) {
+    if (!g_cam || !g_rt || !g_tex || (!g_rec && !g_wantLive)) {
         // The scene went away underneath us.
         Capture::End();
         return;
     }
+    bool needRec = g_rec != nullptr;
+    // Nobody watching? Then the live view costs nothing: no render, no readback.
+    bool needLive = g_wantLive && Stream::HasClients() &&
+                    (g_liveDirect || g_elapsed - g_lastLive >= 1.0 / std::clamp(Cfg().liveFps, 5.0f, 30.0f));
+    if (!needRec && !needLive) return;
+
     if (g_go) SyncPose();
     g_cam->Render();
-    // RenderTexture.active is normally null (the screen), so never call .ptr() on it unchecked:
-    // that throws a NullException, which aborted the whole game.
-    auto prev = UnityEngine::RenderTexture::get_active();
-    UnityEngine::RenderTexture::set_active(g_rt.ptr());
-    g_tex->ReadPixels(UnityEngine::Rect(0.0f, 0.0f, (float)g_w, (float)g_h), 0, 0, false);
-    if (prev) UnityEngine::RenderTexture::set_active(prev.ptr());
-    else UnityEngine::RenderTexture::set_active(nullptr);
+    ReadBack(g_rt.ptr(), g_tex.ptr(), g_w, g_h);
 
-    void* px = static_cast<void*>(g_tex->GetWritableImageData(0).m_value);
-    if (!px) return;
-    g_rec->PushFrame(static_cast<const uint8_t*>(px), (int64_t)(g_elapsed * 1e6));
+    if (needRec) {
+        void* px = static_cast<void*>(g_tex->GetWritableImageData(0).m_value);
+        if (px) g_rec->PushFrame(static_cast<const uint8_t*>(px), (int64_t)(g_elapsed * 1e6));
+    }
+    if (needLive) {
+        UnityEngine::Texture2D* src = g_tex.ptr();
+        if (!g_liveDirect) {
+            if (!g_srt || !g_stex) return;
+            UnityEngine::Graphics::Blit(g_rt.ptr(), g_srt.ptr());  // shrink for the browser
+            ReadBack(g_srt.ptr(), g_stex.ptr(), g_sw, g_sh);
+            src = g_stex.ptr();
+        }
+        auto jpg = UnityEngine::ImageConversion::EncodeToJPG(src, 55);
+        if (jpg) Stream::PushJpeg(jpg.begin(), (size_t)jpg.size());
+        g_lastLive = g_elapsed;
+    }
 }
 }  // namespace
 
@@ -275,9 +334,11 @@ void AudioIn(const float* interleaved, int frames, int channels) {
     if (g_sink) g_sink->PushAudio(interleaved, frames, channels);
 }
 
-void Begin(const std::string& label) {
+void Begin(const std::string& label, bool record, bool live) {
     if (g_active) End();
     g_label = label;
+    g_wantRec = record;
+    g_wantLive = live;
     g_active = true;
     g_pending = true;
     g_setupTries = 0;

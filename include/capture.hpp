@@ -5,7 +5,8 @@
 namespace Capture {
 // Arms a recording. The camera and encoder are created on the first Tick() once the
 // gameplay camera exists, which is before the song itself starts.
-void Begin(const std::string& label);
+// record = write an mp4, live = feed the browser live view (either or both).
+void Begin(const std::string& label, bool record = true, bool live = false);
 // Call once per frame. Does nothing unless a recording is armed.
 void Tick(bool paused);
 // Stops the recording; the mp4 is finalized on a background thread.

@@ -24,6 +24,10 @@ void LoadConfig() {
         try {
             if (k == "autoRecord") Cfg().autoRecord = v == "1";
             else if (k == "cloneCamera") Cfg().cloneCamera = v == "1";
+            else if (k == "liveView") Cfg().liveView = v == "1";
+            else if (k == "liveFps") Cfg().liveFps = std::stof(v);
+            else if (k == "liveHeight") Cfg().liveHeight = std::stof(v);
+            else if (k == "livePort") Cfg().livePort = std::stoi(v);
             else if (k == "thirdPerson") Cfg().thirdPerson = v == "1";
             else if (k == "fov") Cfg().fov = std::stof(v);
             else if (k == "fps") Cfg().fps = std::stof(v);
@@ -40,6 +44,10 @@ void SaveConfig() {
     if (!out) { Logger.warn("could not write config"); return; }
     out << "autoRecord=" << (Cfg().autoRecord ? 1 : 0) << "\n"
         << "cloneCamera=" << (Cfg().cloneCamera ? 1 : 0) << "\n"
+        << "liveView=" << (Cfg().liveView ? 1 : 0) << "\n"
+        << "liveFps=" << Cfg().liveFps << "\n"
+        << "liveHeight=" << Cfg().liveHeight << "\n"
+        << "livePort=" << Cfg().livePort << "\n"
         << "thirdPerson=" << (Cfg().thirdPerson ? 1 : 0) << "\n"
         << "fov=" << Cfg().fov << "\n"
         << "fps=" << Cfg().fps << "\n"
