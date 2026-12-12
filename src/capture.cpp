@@ -373,8 +373,13 @@ static void TickImpl(bool paused) {
     if (paused) return;
 
     g_elapsed += dt;
-    if (g_elapsed - g_lastCap < 1.0 / g_fps) return;
-    g_lastCap = g_elapsed;
+    // Pace the capture against a fixed schedule. The old code restarted the timer at every capture,
+    // which throws away the leftover time: on a 90 Hz game a 60 fps request came out at 45 fps
+    // (every second game frame), and on 72 Hz it came out at 36.
+    double period = 1.0 / g_fps;
+    if (g_elapsed - g_lastCap < period - 0.002) return;  // 2 ms slack: a hair early beats skipping a frame
+    g_lastCap += period;
+    if (g_elapsed - g_lastCap > period) g_lastCap = g_elapsed;  // fell behind: resync instead of bursting
     CaptureFrame();
 }
 
