@@ -29,6 +29,7 @@ void LoadConfig() {
             else if (k == "liveHeight") Cfg().liveHeight = std::stof(v);
             else if (k == "livePort") Cfg().livePort = std::stoi(v);
             else if (k == "thirdPerson") Cfg().thirdPerson = v == "1";
+            else if (k == "smoothing") Cfg().smoothing = std::stof(v);
             else if (k == "fov") Cfg().fov = std::stof(v);
             else if (k == "fps") Cfg().fps = std::stof(v);
             else if (k == "height") Cfg().height = std::stof(v);
@@ -49,6 +50,7 @@ void SaveConfig() {
         << "liveHeight=" << Cfg().liveHeight << "\n"
         << "livePort=" << Cfg().livePort << "\n"
         << "thirdPerson=" << (Cfg().thirdPerson ? 1 : 0) << "\n"
+        << "smoothing=" << Cfg().smoothing << "\n"
         << "fov=" << Cfg().fov << "\n"
         << "fps=" << Cfg().fps << "\n"
         << "height=" << Cfg().height << "\n";

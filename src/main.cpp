@@ -134,6 +134,10 @@ static void SettingsDidActivate(HMUI::ViewController* self, bool firstActivation
         Cfg().thirdPerson = v;
         SaveConfig();
     });
+    BSML::Lite::CreateSliderSetting(t, "Camera smoothing % (first person)", 10.0f, Cfg().smoothing, 0.0f, 100.0f, [](float v) {
+        Cfg().smoothing = v;
+        SaveConfig();
+    });
     BSML::Lite::CreateSliderSetting(t, "Field of view", 5.0f, Cfg().fov, 60.0f, 130.0f, [](float v) {
         Cfg().fov = v;
         SaveConfig();

@@ -3,6 +3,7 @@
 #include "logging.hpp"
 #include "audiotap.hpp"
 #include "recorder.hpp"
+#include "smoothing.hpp"
 #include "stream.hpp"
 
 #include "beatsaber-hook/shared/utils/typedefs-wrappers.hpp"
@@ -66,7 +67,9 @@ SafePtrUnity<UnityEngine::RenderTexture> g_srt;  // small render texture for the
 SafePtrUnity<UnityEngine::Texture2D> g_stex;
 int g_sw = 0, g_sh = 0;
 double g_lastLive = -1e9;
-double g_poseLog = 0.0;  // g_elapsed of the last pose log line
+double g_poseLog = 0.0;
+PoseSmoother g_smooth;     // low-pass filter on the first-person camera pose
+double g_lastPoseT = 0.0;  // g_elapsed at the previous pose update  // g_elapsed of the last pose log line
 int g_w = 0, g_h = 0;
 float g_fps = 60.0f;
 float g_last = -1.0f;      // realtime of the previous Tick
@@ -244,6 +247,8 @@ bool TrySetup() {
     // First person: the pose is copied from the active main camera every captured frame
     // (SyncPose), instead of parenting, so a stale or swapped camera cannot strand the view.
     g_poseLog = 0.0;
+    g_smooth.Reset();
+    g_lastPoseT = 0.0;
 
     g_lastLive = -1e9;
     if (g_rec) AttachTap();
@@ -261,8 +266,14 @@ void SyncPose() {
     auto rt = g_go->get_transform();
     if (!Cfg().thirdPerson && src) {
         auto st = src->get_transform();
-        rt->set_position(st->get_position());
-        rt->set_rotation(st->get_rotation());
+        auto hp = st->get_position();
+        auto hq = st->get_rotation();
+        float tp[3] = {hp.x, hp.y, hp.z}, tq[4] = {hq.x, hq.y, hq.z, hq.w}, op[3], oq[4];
+        double dt = g_elapsed - g_lastPoseT;
+        g_lastPoseT = g_elapsed;
+        g_smooth.Update(tp, tq, Cfg().smoothing / 100.0f, dt, op, oq);
+        rt->set_position(UnityEngine::Vector3(op[0], op[1], op[2]));
+        rt->set_rotation(UnityEngine::Quaternion(oq[0], oq[1], oq[2], oq[3]));
     }
     if (g_elapsed - g_poseLog >= 2.0) {
         g_poseLog = g_elapsed;
